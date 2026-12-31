@@ -180,3 +180,19 @@ Editor-style overrides on any preset: `--caption-font`, `--caption-color`,
 watermark), `--speed 1.1`, `--transition punch|whip|glitch|fade|none`.
 Every clip also gets a `virality_score` (0-100) and a ready-to-post
 `description` in `manifest.json` plus a `_description.txt` in `opencut/`.
+
+## Local Ollama models (no paid API)
+
+This VM (7.8GB RAM): pull the smallest Gemma 4 and alias it as `gemma4`:
+
+```bash
+ollama pull gemma4:e2b-it-qat && ollama cp gemma4:e2b-it-qat gemma4
+python pipeline.py --url "..." --auto-clips 3 --llm ollama --ollama-model gemma4
+python pipeline.py --generate-script "how churn prediction works" \
+  --llm ollama --ollama-model gemma4
+```
+
+`--generate-script` writes `script.json`: hook, timed spoken lines
+(Hinglish Latin), visual directions, CTA and post description.
+On Colab T4 (16GB VRAM) `gemma4:e4b` fits; the notebook has an Ollama cell.
+27-30B models (qwen3.8, nemotron-3.5-lightning) need 24-32GB machines.

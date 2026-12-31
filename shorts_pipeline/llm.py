@@ -136,3 +136,35 @@ Return ONLY a JSON array of strings.
         return [r.strip() for r in result]
     LOG.warning("LLM transliteration returned an unusable result; using local fallback.")
     return None
+
+
+def post_description(hook: str, transcript: str, *, provider: str, **models) -> str | None:
+    """Ready-to-post description + hashtags for one clip."""
+    if provider == "none":
+        return None
+    prompt = f"""Write a ready-to-post YouTube Shorts description for this clip.
+Hook: {hook}
+Transcript: {transcript[:700]}
+Return ONLY JSON: {{"description": "<2 short lines, Hinglish/English Latin script only, then 5 hashtags>"}}"""
+    result = complete_json(prompt, provider=provider, **models)
+    if isinstance(result, dict) and result.get("description"):
+        return str(result["description"]).strip()
+    return None
+
+
+def generate_script(topic: str, *, provider: str, seconds: int = 45,
+                    style: str = "hinglish explainer", **models) -> dict | None:
+    """Original Shorts script: hook, spoken lines with timings, visuals, CTA."""
+    if provider == "none":
+        return None
+    prompt = f"""Write an original {seconds}-second YouTube Shorts script.
+Topic: {topic}
+Style: {style}. Spoken lines in natural Hinglish (Latin script only, no Devanagari)
+unless the topic is clearly English-only.
+Return ONLY JSON:
+{{"title": "...", "hook": "<first 3 seconds, max 8 words>",
+  "lines": [{{"start": 0, "end": 4, "spoken": "...", "visual": "<3D/explainer visual or B-roll direction>", "onscreen": "<caption text>"}}],
+  "cta": "...", "description": "<post description with 5 hashtags>"}}
+Lines must cover 0-{seconds}s with no gaps."""
+    result = complete_json(prompt, provider=provider, **models)
+    return result if isinstance(result, dict) and result.get("lines") else None

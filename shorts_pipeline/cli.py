@@ -34,6 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="YouTube / local video -> quality 9:16 Shorts with karaoke captions.")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--check", action="store_true", help="Report installed tools and exit")
+    p.add_argument("--generate-script", metavar="TOPIC",
+                   help="Generate an original Shorts script (hook, timed lines, "
+                        "visuals, CTA) with --llm and exit")
+    p.add_argument("--script-seconds", type=int, default=45)
+    p.add_argument("--script-style", default="hinglish explainer")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--url", help="YouTube URL (only download content you own or may use)")
     src.add_argument("--input", type=Path, help="Local video file")
@@ -240,6 +245,20 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(levelname)s %(message)s")
     if args.check:
         return doctor()
+    if args.generate_script:
+        script = llm_pass.generate_script(
+            args.generate_script, provider=args.llm, seconds=args.script_seconds,
+            style=args.script_style, gemini_model=args.gemini_model,
+            ollama_model=args.ollama_model)
+        if not script:
+            print("error: script generation failed (check --llm provider is running)",
+                  file=sys.stderr)
+            return 1
+        out = Path("script.json")
+        write_json(out, script)
+        print(json.dumps(script, indent=2, ensure_ascii=False))
+        print(f"\nSaved to {out.resolve()}")
+        return 0
     if not args.url and not args.input:
         build_parser().print_usage(sys.stderr)
         print("error: pass --url or --input (or --check)", file=sys.stderr)
@@ -481,8 +500,14 @@ def main(argv: list[str] | None = None) -> int:
             virality = (round(min(100.0, (clip.score or 0) * 10), 1)
                         if clip.score is not None and clip.score <= 10
                         else round(min(100.0, (clip.score or 0) * 3.2), 1))
-            description = (f"{hook}\n\n{clip.reason}\n"
-                           "#shorts #viral #hinglish #clips")
+            description = None
+            if args.llm != "none":
+                description = llm_pass.post_description(
+                    hook, " ".join(w.text for w in clip_caption_words),
+                    provider=args.llm, gemini_model=args.gemini_model,
+                    ollama_model=args.ollama_model)
+            description = description or (f"{hook}\n\n{clip.reason}\n"
+                                          "#shorts #viral #hinglish #clips")
             if not args.dry_run:
                 (dirs["opencut"] / f"{label}_description.txt").write_text(
                     description + "\n", encoding="utf-8")
