@@ -1,0 +1,6 @@
+# Core pipeline: the orchestrator itself is stdlib-only.
+# These add ingest, dead-air removal, scene detection and face-aware cropping.
+yt-dlp>=2024.8.6
+auto-editor>=29.0
+scenedetect>=0.6.4
+opencv-python-headless>=4.9

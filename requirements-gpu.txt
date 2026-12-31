@@ -1,0 +1,12 @@
+# Heavy AI stages. Best on an NVIDIA CUDA GPU; all can run on CPU, slowly.
+# Install a CUDA build of PyTorch first if pip does not pick one for your system:
+#   https://pytorch.org/get-started/locally/
+-r requirements.txt
+torch
+torchaudio
+demucs>=4.0.1
+resemble-enhance>=0.0.1
+whisperx>=3.3.0
+faster-whisper>=1.0.3
+# Optional motion-graphics overlays:
+manim>=0.18

@@ -1,0 +1,1 @@
+{"dependencies":{"@remotion/cli":"latest","react":"latest","react-dom":"latest","remotion":"latest"},"devDependencies":{"@types/react":"latest","typescript":"latest"},"name":"shorts-captions-remotion","private":true,"scripts":{"render":"remotion render src/index.ts ShortsCaptions out/short.mp4 --codec=h264 --crf=16","studio":"remotion studio src/index.ts"}}

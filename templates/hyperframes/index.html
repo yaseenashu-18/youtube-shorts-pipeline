@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Shorts captions — HyperFrames template</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; display: grid; place-items: center; min-height: 100vh; }
+  /* HyperFrames composition: 1080x1920, seekable timeline via data attributes. */
+  #composition { position: relative; width: min(100vw, 56.25vh); aspect-ratio: 9 / 16;
+                 overflow: hidden; background: #000; font-family: "Arial Black", Arial, sans-serif; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #hook { position: absolute; top: 9%; left: 7%; right: 7%; text-align: center; color: #fff;
+          font-size: clamp(22px, 6.5vw, 72px); line-height: 1.08; text-transform: uppercase;
+          text-shadow: 0 6px 0 #000, 0 0 28px rgba(0,0,0,.65); }
+  #captions { position: absolute; left: 6%; right: 6%; bottom: 22%; display: flex;
+              justify-content: center; gap: .35em; flex-wrap: wrap; text-align: center;
+              font-size: clamp(28px, 8.5vw, 92px); text-transform: uppercase; }
+  #captions span { color: #fff; text-shadow: 0 7px 0 #000, 0 0 26px rgba(0,0,0,.7);
+                   transition: color .06s linear, transform .06s linear; }
+  #captions span.active { color: #00e5ff; transform: scale(1.16); }
+</style>
+</head>
+<body>
+  <div id="composition" data-width="1080" data-height="1920" data-fps="30">
+    <video id="clip" src="clip.mp4" playsinline controls></video>
+    <div id="hook" data-start="0" data-duration="3"></div>
+    <div id="captions"></div>
+  </div>
+<script>
+  // The pipeline writes clipNN-props.json next to this file:
+  // { videoSrc, hook, words: [{word, start, end, speaker}] }  (whisperX timings)
+  const params = new URLSearchParams(location.search);
+  const propsFile = params.get("props") || "clip01-props.json";
+  const video = document.getElementById("clip");
+  const hookEl = document.getElementById("hook");
+  const captionsEl = document.getElementById("captions");
+  let words = [];
+
+  fetch(propsFile).then(r => r.json()).then(props => {
+    if (props.videoSrc) video.src = props.videoSrc;
+    hookEl.textContent = props.hook || "";
+    words = props.words || [];
+  }).catch(() => { hookEl.textContent = "Add clip01-props.json"; });
+
+  const groupOf = (time) => {
+    for (let i = 0; i < words.length; i += 3) {
+      const group = words.slice(i, i + 3);
+      if (time >= group[0].start - 0.05 && time <= group[group.length - 1].end + 0.12) return group;
+    }
+    return [];
+  };
+
+  video.addEventListener("timeupdate", () => {
+    const time = video.currentTime;
+    hookEl.style.opacity = time < 3 ? "1" : "0";
+    captionsEl.innerHTML = groupOf(time).map(w =>
+      `<span class="${time >= w.start && time < w.end + 0.05 ? "active" : ""}">${
+        w.word.replace(/[<>&"]/g, "")}</span>`).join("");
+  });
+</script>
+</body>
+</html>
