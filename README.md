@@ -196,3 +196,36 @@ python pipeline.py --generate-script "how churn prediction works" \
 (Hinglish Latin), visual directions, CTA and post description.
 On Colab T4 (16GB VRAM) `gemma4:e4b` fits; the notebook has an Ollama cell.
 27-30B models (qwen3.8, nemotron-3.5-lightning) need 24-32GB machines.
+
+## Google Flow hero Shorts (scripts/flow_short.py)
+
+Topic -> storyboard pack -> Flow clips -> assembled Short:
+
+```bash
+python scripts/flow_short.py storyboard \
+  --topic "What if a train had to flap its wings to fly?" \
+  --llm none --out ~/workspace/your_files/flow-short-test
+# In Flow (sign in with your Google account): Veo 3.1 Lite, 9:16 portrait,
+# paste each scene prompt from prompts.md, download scene1.mp4..scene5.mp4
+python scripts/flow_short.py assemble \
+  --storyboard ~/workspace/your_files/flow-short-test/storyboard.json \
+  --clips <folder-with-scene-clips> --out ~/workspace/your_files/flow-short-test
+```
+
+Credit math: Veo 3.1 Lite = 10 credits per 8s clip; free tier = 50
+credits/day, so one 5-scene (40s) hero Short per day. Retake strategy:
+generate 4 scenes, keep 10 credits for one retake, then spend the last
+scene credit. Free-tier generation can be blocked at peak hours - run
+off-peak. Assembly adds TTS voiceover (or `--keep-clip-audio` for Veo
+native dialogue), hype captions, music bed, loudnorm -14 LUFS, thumbnail.
+`--placeholder` proves assembly with labelled local test clips.
+
+### Daily production plan (hybrid)
+
+- **Track A - Flow hero (1/day):** best quality, storyline consistency via
+  start-frame ingredient + style/character lock in every prompt.
+- **Track B - open-source volume (unlimited):** `scripts/produce_shorts.py`
+  originals + `pipeline.py` clipping of own videos; Ollama Gemma4 for
+  scripts/hooks/descriptions, Kokoro/TTS voice, 34 caption presets.
+  Cadence: 1 hero + 2-3 Track B Shorts/day; Track B tests topics cheaply
+  before spending Flow credits on them.
