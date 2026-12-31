@@ -53,3 +53,16 @@ def test_highlight_finder_prefers_hook():
     clips = find_highlights(words, count=3, min_seconds=12, max_seconds=40)
     assert clips
     assert max(c.score for c in clips) > 3
+
+
+def test_youtube_json3_and_remap():
+    from shorts_pipeline.captions import remap_words, words_from_youtube_json3
+    payload = {"events": [
+        {"tStartMs": 1000, "segs": [{"utf8": "देखो"}, {"utf8": " भाई", "tOffsetMs": 400}]},
+        {"tStartMs": 3000, "segs": [{"utf8": "धमाका"}]},
+    ]}
+    words = words_from_youtube_json3(payload)
+    assert [w.text for w in words] == ["देखो", "भाई", "धमाका"]
+    assert words[1].start == 1.4
+    remapped = remap_words(words, [(0.9, 2.0), (2.9, 3.6)])
+    assert abs(remapped[2].start - 1.2) < 0.01

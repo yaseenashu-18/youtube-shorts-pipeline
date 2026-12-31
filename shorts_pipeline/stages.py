@@ -14,7 +14,8 @@ LOG = logging.getLogger("shorts_pipeline")
 
 
 # ---------------------------------------------------------------- ingest
-def ingest_url(url: str, out_dir: Path, *, dry_run: bool = False) -> Path:
+def ingest_url(url: str, out_dir: Path, *, max_height: int = 0,
+               dry_run: bool = False) -> Path:
     cmd = tool_command(["yt-dlp"], "yt_dlp")
     if not cmd:
         raise PipelineError(
@@ -22,8 +23,9 @@ def ingest_url(url: str, out_dir: Path, *, dry_run: bool = False) -> Path:
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     template = str(out_dir / "%(title).80s [%(id)s].%(ext)s")
+    height = f"[height<={max_height}]" if max_height else ""
     run(cmd + [
-        "-f", "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+        "-f", f"bv*{height}[ext=mp4]+ba[ext=m4a]/bv*{height}+ba/b{height}",
         "--merge-output-format", "mp4",
         "--write-info-json",
         "--no-playlist",
@@ -35,6 +37,30 @@ def ingest_url(url: str, out_dir: Path, *, dry_run: bool = False) -> Path:
     if not videos:
         raise PipelineError("yt-dlp finished but no MP4 was found in the ingest folder.")
     return videos[0]
+
+
+def download_auto_captions(url: str, out_dir: Path, *,
+                           languages: str = "en-orig,hi-orig,en,hi") -> Path | None:
+    """YouTube auto-captions (json3) as a transcript fallback. None if absent."""
+    cmd = tool_command(["yt-dlp"], "yt_dlp")
+    if not cmd:
+        return None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc = run(cmd + ["--no-playlist", "--skip-download", "--write-auto-subs",
+                      "--sub-langs", languages, "--sub-format", "json3",
+                      "-o", str(out_dir / "%(id)s.%(ext)s"), url],
+               capture=True, check=False)
+    found = sorted(out_dir.glob("*.json3"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for lang in languages.split(","):
+        match = [f for f in found if f".{lang.strip()}." in f.name]
+        if match:
+            found = match
+            break
+    if found:
+        LOG.info("Using YouTube auto-captions transcript: %s", found[0].name)
+        return found[0]
+    LOG.warning("No YouTube auto-captions downloaded (yt-dlp exit %s).", proc.returncode)
+    return None
 
 
 # ---------------------------------------------------------------- audio
@@ -137,6 +163,37 @@ def transcribe_whisperx(wav: Path, out_dir: Path, *, model: str = "large-v3",
     return found[0]
 
 
+def transcribe_faster_whisper(wav: Path, out_dir: Path, *, model: str = "small",
+                              language: str | None = None) -> Path:
+    """CPU-friendly faster-whisper fallback when whisperX is unavailable.
+
+    No diarization or wav2vec2 alignment, but word timestamps are included.
+    Writes whisperX-shaped JSON so downstream code is unchanged.
+    """
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except Exception as exc:
+        raise PipelineError(
+            "Neither whisperX nor faster-whisper is installed. Run ./setup.sh --gpu, "
+            "pip install faster-whisper, or supply --transcript-json.") from exc
+    LOG.info("Transcribing with faster-whisper '%s' on CPU (int8)...", model)
+    whisper = WhisperModel(model, device="cpu", compute_type="int8")
+    segments, info = whisper.transcribe(
+        str(wav), language=language, word_timestamps=True, vad_filter=True, beam_size=5)
+    payload_segments = []
+    for seg in segments:
+        payload_segments.append({
+            "start": seg.start, "end": seg.end, "text": seg.text.strip(),
+            "words": [{"word": w.word.strip(), "start": w.start, "end": w.end,
+                       "score": w.probability} for w in (seg.words or [])],
+        })
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{wav.stem}.faster-whisper.json"
+    out.write_text(json.dumps({"language": info.language, "segments": payload_segments},
+                              ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
 # ---------------------------------------------------------------- scenes
 def scene_cuts(video: Path, *, threshold: float = 27.0) -> list[float]:
     """Scene-change timestamps via PySceneDetect, else FFmpeg scene filter."""
@@ -176,7 +233,7 @@ def remove_dead_air(video: Path, out: Path, *, margin: float = 0.15,
         try:
             run(cmd + [str(video), "--margin", f"{margin}s",
                        "--edit", f"audio:threshold={threshold}",
-                       "-c:v", "libx264", "-crf", "16", "-c:a", "aac",
+                       "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-c:a", "aac",
                        "-o", str(out)], dry_run=dry_run)
             if dry_run or out.exists():
                 return out
@@ -194,6 +251,37 @@ def remove_dead_air(video: Path, out: Path, *, margin: float = 0.15,
     return out
 
 
+def keep_ranges(video: Path, *, margin: float = 0.15,
+                threshold: str = "0.04") -> list[tuple[float, float]] | None:
+    """auto-editor keep-ranges in seconds, for remapping caption timings."""
+    cmd = tool_command(["auto-editor"], "auto_editor")
+    if not cmd:
+        return None
+    export = video.with_suffix(".chunks.json")
+    try:
+        run(cmd + [str(video), "--margin", f"{margin}s",
+                   "--edit", f"audio:threshold={threshold}",
+                   "--export", "v1", "-o", str(export)], capture=True)
+        data = json.loads(export.read_text(encoding="utf-8"))
+    except Exception as exc:
+        LOG.warning("Could not export auto-editor chunks: %s", exc)
+        return None
+    from .utils import ffprobe_json
+
+    fps = 30.0
+    for stream in ffprobe_json(video).get("streams", []):
+        if stream.get("codec_type") == "video" and stream.get("avg_frame_rate"):
+            num, _, den = stream["avg_frame_rate"].partition("/")
+            if float(den or 1):
+                fps = float(num) / float(den or 1)
+    ranges = []
+    for chunk in data.get("chunks", []):
+        start_f, end_f, speed = chunk[0], chunk[1], chunk[2]
+        if speed != 99999:  # 99999 = cut in auto-editor v1 export
+            ranges.append((start_f / fps, end_f / fps))
+    return ranges or None
+
+
 # ---------------------------------------------------------------- face focus
 def face_focus_x(video: Path, samples: int = 24) -> float:
     """Median horizontal face centre (0..1) via OpenCV Haar, else 0.5."""
@@ -207,6 +295,10 @@ def face_focus_x(video: Path, samples: int = 24) -> float:
     if not cap.isOpened():
         return 0.5
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    if not hasattr(cv2, "CascadeClassifier"):
+        LOG.info("OpenCV build has no Haar cascade - centre crop.")
+        cap.release()
+        return 0.5
     cascade = cv2.CascadeClassifier(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     centres: list[float] = []

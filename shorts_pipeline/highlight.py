@@ -17,6 +17,9 @@ HOOK_WORDS = {
     "failed", "success", "best", "worst", "first", "only", "warning",
     "important", "remember", "imagine", "problem", "solution", "hack",
     "trick", "learn", "build", "built", "launched", "rejected", "selected",
+    # Hinglish (roman + Devanagari)
+    "bhai", "dekho", "kya", "nahi", "bahut", "mast", "dhamaka", "challenge",
+    "देखो", "क्या", "नहीं", "बहुत", "मज़ा", "धमाका", "चैलेंज", "भाई", "शानदार",
 }
 EMOTION_WORDS = {
     "amazing", "crazy", "shocking", "love", "hate", "fear", "happy", "sad",
@@ -28,7 +31,7 @@ FILLER = {"um", "uh", "like", "you", "know", "basically", "actually", "so", "wel
 
 def _score_window(words: list[Word]) -> tuple[float, list[str]]:
     text = " ".join(w.text for w in words)
-    lower = [re.sub(r"[^a-z0-9%]", "", w.text.lower()) for w in words]
+    lower = [re.sub(r"[^\w%]", "", w.text.lower(), flags=re.UNICODE) for w in words]
     duration = max(1.0, words[-1].end - words[0].start)
     score, reasons = 0.0, []
 

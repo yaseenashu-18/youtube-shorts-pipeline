@@ -25,7 +25,7 @@ def cut_and_mux(video: Path, vocals: Path, clip: Clip, out: Path, *,
                 "-map", "0:v:0", "-map", "[a]"]
     else:
         cmd += ["-map", "0:v:0", "-map", "1:a:0"]
-    cmd += ["-c:v", "libx264", "-crf", "15", "-preset", "medium",
+    cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "veryfast",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
             "-shortest", str(out)]
     run(cmd, dry_run=dry_run)

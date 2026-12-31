@@ -9,12 +9,14 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .captions import clip_words, words_from_whisperx, words_to_json, write_ass, write_srt
+from .captions import (clip_words, remap_words, words_from_whisperx,
+                       words_from_youtube_json3, words_to_json, write_ass, write_srt)
 from .highlight import find_highlights
 from .render import concat_clips, cut_and_mux, render_manim_overlay, render_vertical
-from .stages import (demucs_vocals, enhance_vocals, extract_wav, face_focus_x,
-                     ingest_url, remove_dead_air, scene_cuts, snap_to_scene,
-                     transcribe_whisperx)
+from .stages import (demucs_vocals, download_auto_captions, enhance_vocals,
+                     extract_wav, face_focus_x, ingest_url, keep_ranges,
+                     remove_dead_air, scene_cuts, snap_to_scene,
+                     transcribe_faster_whisper, transcribe_whisperx)
 from .utils import (Clip, PipelineError, ensure_dirs, media_duration, parse_time,
                     python_module_available, read_json, slugify, tool_command,
                     which, write_json)
@@ -75,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--manim-scene", help="Manim overlay as path/to/scene.py:SceneName")
     p.add_argument("--assemble", action="store_true",
                    help="Also concatenate all finished clips into one MP4")
+    p.add_argument("--max-height", type=int, default=0,
+                   help="Cap ingest resolution height, e.g. 1440 (0 = highest available)")
+    p.add_argument("--caption-languages", default="en-orig,hi-orig,en,hi",
+                   help="YouTube auto-caption languages to try if whisperX is missing")
+    p.add_argument("--resume", action="store_true",
+                   help="Reuse existing intermediate clips from a previous run")
     p.add_argument("--dry-run", action="store_true", help="Print commands without running them")
     p.add_argument("--verbose", action="store_true")
     return p
@@ -173,7 +181,8 @@ def main(argv: list[str] | None = None) -> int:
 
         # Stage 1 - ingest
         if args.url:
-            video = ingest_url(args.url, dirs["ingest"], dry_run=args.dry_run)
+            video = ingest_url(args.url, dirs["ingest"], max_height=args.max_height,
+                           dry_run=args.dry_run)
             manifest["source_url"] = args.url
         else:
             if not args.input.exists():
@@ -194,9 +203,26 @@ def main(argv: list[str] | None = None) -> int:
 
         # Stage 3 - transcribe + diarize (full video, for highlight selection)
         words = []
+        manifest["stages"] = {
+            "ingest": "yt-dlp native" if args.url else "local file",
+            "demucs": "skipped" if args.skip_demucs else
+                      ("native" if tool_command(["demucs"], "demucs") else "fallback: original mix"),
+            "enhance": "skipped" if args.skip_enhance else
+                       ("resemble-enhance native" if tool_command(["resemble-enhance", "resemble_enhance"])
+                        else "fallback: FFmpeg denoise/EQ/compression"),
+            "scene_detect": "skipped" if args.skip_scene_detect else
+                            ("PySceneDetect native" if python_module_available("scenedetect")
+                             else "fallback: FFmpeg scene filter"),
+            "auto_editor": "skipped" if args.skip_auto_editor else
+                           ("native" if tool_command(["auto-editor"], "auto_editor")
+                            else "fallback: FFmpeg silence removal"),
+            "face_crop": "OpenCV native" if python_module_available("cv2") else "fallback: centre crop",
+            "renderer": args.renderer,
+        }
         if args.transcript_json:
             words = words_from_whisperx(read_json(args.transcript_json))
-        elif not args.skip_transcribe:
+            manifest["stages"]["transcribe"] = "supplied transcript JSON"
+        elif not args.skip_transcribe and tool_command(["whisperx"], "whisperx"):
             transcript = transcribe_whisperx(
                 vocals, dirs["transcript"], model=args.whisper_model, device=args.device,
                 language=args.language, diarize=not args.skip_diarize,
@@ -204,6 +230,26 @@ def main(argv: list[str] | None = None) -> int:
             if not args.dry_run:
                 words = words_from_whisperx(read_json(transcript))
             manifest["transcript"] = str(transcript)
+            manifest["stages"]["transcribe"] = "whisperX native"
+        elif not args.skip_transcribe and args.url:
+            captions_file = download_auto_captions(
+                args.url, dirs["transcript"], languages=args.caption_languages)
+            if captions_file:
+                words = words_from_youtube_json3(read_json(captions_file))
+                manifest["transcript"] = str(captions_file)
+                manifest["stages"]["transcribe"] = "fallback: YouTube auto-captions (json3)"
+            else:
+                transcript = transcribe_faster_whisper(
+                    vocals, dirs["transcript"], language=args.language)
+                words = words_from_whisperx(read_json(transcript))
+                manifest["transcript"] = str(transcript)
+                manifest["stages"]["transcribe"] = "fallback: faster-whisper CPU"
+        elif not args.skip_transcribe:
+            transcript = transcribe_faster_whisper(
+                vocals, dirs["transcript"], language=args.language)
+            words = words_from_whisperx(read_json(transcript))
+            manifest["transcript"] = str(transcript)
+            manifest["stages"]["transcribe"] = "fallback: faster-whisper CPU"
         LOG.info("Transcript words: %d", len(words))
 
         # Stage 4 - smart cut selection
@@ -226,31 +272,47 @@ def main(argv: list[str] | None = None) -> int:
             LOG.info("Clip %d/%d  %.2f-%.2fs  score=%s  %s", index, len(clips),
                      clip.start, clip.end, clip.score, clip.reason)
             use_bed = bed if args.audio_mode == "vocals+bed" else None
-            raw_clip = cut_and_mux(video, vocals, clip, dirs["clips"] / f"{label}_raw.mp4",
-                                   bed=use_bed, dry_run=args.dry_run)
-
-            tight = raw_clip
-            if not args.skip_auto_editor:
-                tight = remove_dead_air(raw_clip, dirs["clips"] / f"{label}_tight.mp4",
-                                        margin=args.margin, dry_run=args.dry_run)
+            raw_path = dirs["clips"] / f"{label}_raw.mp4"
+            tight_path = dirs["clips"] / f"{label}_tight.mp4"
+            if args.resume and tight_path.exists():
+                LOG.info("Resuming: reusing %s", tight_path.name)
+                raw_clip, tight = raw_path, tight_path
+                ranges = keep_ranges(raw_clip, margin=args.margin) \
+                    if not args.skip_auto_editor and raw_path.exists() else None
+            else:
+                raw_clip = cut_and_mux(video, vocals, clip, raw_path,
+                                       bed=use_bed, dry_run=args.dry_run)
+                tight = raw_clip
+                ranges = None
+                if not args.skip_auto_editor:
+                    if not args.dry_run:
+                        ranges = keep_ranges(raw_clip, margin=args.margin)
+                    tight = remove_dead_air(raw_clip, tight_path,
+                                            margin=args.margin, dry_run=args.dry_run)
 
             # Captions are timed against the tightened clip. Re-transcribing the
             # short clip keeps karaoke sync exact after dead-air removal.
             clip_caption_words = []
             if not args.no_captions and not args.dry_run:
-                if args.skip_auto_editor or args.transcript_json:
+                if args.skip_auto_editor or args.transcript_json or ranges:
                     clip_caption_words = clip_words(words, clip.start, clip.end)
-                    if not args.skip_auto_editor:
+                    if ranges:
+                        clip_caption_words = remap_words(clip_caption_words, ranges)
+                    elif not args.skip_auto_editor:
                         manifest["warnings"].append(
                             f"{label}: captions reused from full transcript after "
-                            "dead-air removal and may drift; re-run without "
-                            "--transcript-json for exact sync.")
-                elif not args.skip_transcribe:
+                            "dead-air removal and may drift.")
+                elif not args.skip_transcribe and tool_command(["whisperx"], "whisperx"):
                     tight_wav = extract_wav(tight, dirs["temp"] / f"{label}.wav")
                     tight_json = transcribe_whisperx(
                         tight_wav, dirs["transcript"] / label, model=args.whisper_model,
                         device=args.device, language=args.language,
                         diarize=not args.skip_diarize)
+                    clip_caption_words = words_from_whisperx(read_json(tight_json))
+                elif not args.skip_transcribe:
+                    tight_wav = extract_wav(tight, dirs["temp"] / f"{label}.wav")
+                    tight_json = transcribe_faster_whisper(
+                        tight_wav, dirs["transcript"] / label, language=args.language)
                     clip_caption_words = words_from_whisperx(read_json(tight_json))
 
             hook = args.title or clip.hook or clip.title

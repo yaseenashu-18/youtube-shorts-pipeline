@@ -84,6 +84,50 @@ def words_from_whisperx(payload: Any) -> list[Word]:
     return sorted(raw, key=lambda w: w.start)
 
 
+def words_from_youtube_json3(payload: Any) -> list[Word]:
+    """YouTube auto-captions (json3) -> word timings from segment offsets."""
+    words: list[Word] = []
+    for event in (payload or {}).get("events", []):
+        start_ms = event.get("tStartMs")
+        if start_ms is None:
+            continue
+        for seg in event.get("segs", []):
+            text = _clean(seg.get("utf8", ""))
+            if not text:
+                continue
+            start = (start_ms + seg.get("tOffsetMs", 0)) / 1000.0
+            for token in text.split():
+                words.append(Word(token, start, start + 0.3))
+                start += 0.3
+    words.sort(key=lambda w: w.start)
+    deduped: list[Word] = []
+    for word in words:
+        if deduped and word.text == deduped[-1].text and abs(word.start - deduped[-1].start) < 0.05:
+            continue
+        deduped.append(word)
+    for i, word in enumerate(deduped):
+        nxt = deduped[i + 1].start if i + 1 < len(deduped) else word.start + 0.35
+        word.end = max(word.start + 0.08, min(nxt, word.start + 0.9))
+    return deduped
+
+
+def remap_words(words: list[Word], keep_ranges: list[tuple[float, float]]) -> list[Word]:
+    """Map word timings from the pre-cut timeline onto the tightened timeline."""
+    if not keep_ranges:
+        return words
+    out: list[Word] = []
+    offset = 0.0
+    for range_start, range_end in keep_ranges:
+        for word in words:
+            if range_start <= word.start < range_end:
+                out.append(Word(word.text,
+                                offset + (word.start - range_start),
+                                offset + min(word.end, range_end) - range_start,
+                                word.speaker, word.score))
+        offset += range_end - range_start
+    return sorted(out, key=lambda w: w.start)
+
+
 def clip_words(words: list[Word], start: float, end: float) -> list[Word]:
     """Words inside [start, end], rebased so the clip starts at 0."""
     out: list[Word] = []
@@ -144,6 +188,9 @@ def write_ass(words: list[Word], path: Path, *, style: str = "karaoke",
               hook: str = "", width: int = 1080, height: int = 1920) -> Path:
     """Animated word-by-word captions: one event per word, active word highlighted."""
     font, size, primary, highlight, outline, margin_v = STYLES.get(style, STYLES["karaoke"])
+    sample = hook + " " + " ".join(w.text for w in words[:20])
+    if re.search(r"[\u0900-\u097f]", sample):  # Devanagari needs a covering font
+        font, size = "Noto Sans Devanagari", min(size, 80)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
