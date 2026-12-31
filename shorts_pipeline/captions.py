@@ -221,7 +221,8 @@ def to_latin_words(words: list[Word]) -> list[Word]:
 
 def write_ass(words: list[Word], path: Path, *, style: str = "karaoke",
               hook: str = "", width: int = 1080, height: int = 1920,
-              fx: bool = False) -> Path:
+              fx: bool = False, outro_text: str = "",
+              duration: float = 0.0) -> Path:
     """Animated word-by-word captions: one event per word, active word highlighted."""
     font, size, primary, highlight, outline, margin_v = STYLES.get(style, STYLES["karaoke"])
     sample = hook + " " + " ".join(w.text for w in words[:20])
@@ -254,6 +255,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
              if fx else "{\\fad(120,180)\\fscx112\\fscy112}")
             + f"{{\\fs{hook_fs}}}" + _ass_escape(hook_text)
         )
+    if fx and outro_text.strip() and duration > 3:
+        outro_start = max(0.0, duration - 1.7)
+        lines.append(
+            f"Dialogue: 2,{_ass_time(outro_start)},{_ass_time(duration)},Hook,,0,0,0,,"
+            "{\\an5\\pos(540,960)\\fad(200,350)\\fscx55\\fscy55\\alpha&HFF&"
+            "\\t(0,280,\\fscx118\\fscy118\\alpha&H00&)}"
+            + _ass_escape(outro_text.strip().upper()))
     for group in group_words(words):
         group_start, group_end = group[0].start, group[-1].end
         for i, active in enumerate(group):

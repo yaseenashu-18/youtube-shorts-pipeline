@@ -90,6 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fx", choices=["on", "off"], default="on",
                    help="Motion polish: hook pop-in, punch-in zoom, progress "
                         "bar, whoosh/pop SFX under dialogue")
+    p.add_argument("--outro-text", default="Follow for more",
+                   help="Closing end-card text shown with --fx on "
+                        "(empty string disables it)")
     p.add_argument("--crop-offset-y", type=float, default=0.0,
                    help="Shift vertical crop up/down (-0.5..0.5); negative "
                         "moves framing up, away from burned-in subtitles")
@@ -394,14 +397,16 @@ def main(argv: list[str] | None = None) -> int:
             if clip_caption_words:
                 ass = write_ass(clip_caption_words, dirs["clips"] / f"{label}.ass",
                                 style=args.caption_style, hook=hook,
-                                fx=args.fx == "on")
+                                fx=args.fx == "on", outro_text=args.outro_text,
+                                duration=media_duration(tight))
                 write_srt(clip_caption_words, dirs["clips"] / f"{label}.srt")
                 write_json(dirs["clips"] / f"{label}_words.json",
                            words_to_json(clip_caption_words))
             elif hook and not args.no_captions:
                 ass = write_ass([], dirs["clips"] / f"{label}.ass",
                                 style=args.caption_style, hook=hook,
-                                fx=args.fx == "on")
+                                fx=args.fx == "on", outro_text=args.outro_text,
+                                duration=media_duration(tight))
 
             project = renderer_project(args, job, index, tight, clip_caption_words, hook)
             if args.renderer != "ffmpeg" and args.strict_renderer:

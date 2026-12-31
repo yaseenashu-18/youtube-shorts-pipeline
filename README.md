@@ -152,3 +152,9 @@ python pipeline.py --url "..." --auto-clips 3 \
   it clones this repo, runs `./setup.sh --gpu` (Demucs, resemble-enhance,
   whisperX large-v3, Manim), renders, and downloads a zip of `opencut/`
   (MP4s + SRTs) with `manifest.json`.
+
+With `--fx on` every clip also gets an **opening effect** (white flash-in,
+punch-in zoom that settles, colour grade + vignette + sharpen, pop-in hook
+banner, whoosh) and a **closing effect** (outro whoosh, pop-in end-card text
+via `--outro-text "Follow for more"`, fade to black with audio fade-out).
+Set `--outro-text ""` to disable the end card, or `--fx off` for a clean render.

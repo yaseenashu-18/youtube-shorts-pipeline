@@ -78,11 +78,17 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
     vf = _layout_filter(layout, focus_x, crop_offset_y)
     if subtitle_mask:
         vf += ",drawbox=x=0:y=ih*0.875:w=iw:h=ih*0.125:color=black@1.0:t=fill"
+    duration = max(1.0, media_duration(source)) if not dry_run else 30.0
     if fx:
-        duration = max(1.0, media_duration(source)) if not dry_run else 30.0
-        zoom = "1+0.08*(0.5-0.5*cos(2*PI*t/7))"
+        # Opening graphics: punch-in zoom that settles, colour grade,
+        # vignette, white flash-in; closing effect: fade to black.
+        zoom = "1+0.20*exp(-3.2*t)+0.08*(0.5-0.5*cos(2*PI*t/7))"
         vf += (f",scale=w='{WIDTH}*({zoom})':h='{HEIGHT}*({zoom})':eval=frame"
-               f",crop={WIDTH}:{HEIGHT}")
+               f",crop={WIDTH}:{HEIGHT}"
+               ",eq=contrast=1.06:saturation=1.16:brightness=0.01"
+               ",vignette=PI/5,unsharp=5:5:0.6:5:5:0.0"
+               ",fade=t=in:st=0:d=0.45:c=white"
+               f",fade=t=out:st={max(0.0, duration - 0.8):.2f}:d=0.8:c=black")
     vf += f",fps={fps},setsar=1"
     if ass is not None:
         # Run from the .ass folder so no path escaping is needed.
@@ -99,7 +105,6 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
         video_label = "[v]"
         inputs += 1
     if fx and not dry_run:
-        duration = max(1.0, media_duration(source))
         cmd += ["-f", "lavfi", "-i",
                 f"color=c=0x00E5FF@0.9:s={WIDTH}x14:d={duration:.2f}:r={fps}"]
         graph.append(f"{video_label}[{inputs}:v]overlay="
@@ -112,8 +117,11 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
         whoosh, pop = _make_sfx(out.parent / ".sfx")
         cmd += ["-i", str(whoosh), "-i", str(pop)]
         pops = [t for t in (sfx_times or []) if 0.3 < t < 600][:6]
-        graph.append(f"[{inputs}:a]volume=0.22,adelay=60|60[sw]")
-        labels = ["[a0]", "[sw]"]
+        graph.append(f"[{inputs}:a]asplit=2[sw0][sw1]")
+        graph.append("[sw0]volume=0.22,adelay=60|60[sw]")
+        outro_ms = int(max(0.0, duration - 1.25) * 1000)
+        graph.append(f"[sw1]volume=0.18,adelay={outro_ms}|{outro_ms}[swo]")
+        labels = ["[a0]", "[sw]", "[swo]"]
         if pops:
             graph.append(f"[{inputs + 1}:a]asplit={len(pops)}"
                          + "".join(f"[p{i}]" for i in range(len(pops))))
@@ -126,7 +134,10 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
                        ":dropout_transition=0[a]")
         audio_label = "[a]"
     graph.append(audio_graph)
-    graph.append(f"{audio_label}loudnorm=I={loudness}:TP=-1.5:LRA=11,"
+    fade = (f"afade=t=in:st=0:d=0.15,"
+            f"afade=t=out:st={max(0.0, duration - 0.8):.2f}:d=0.8,"
+            if fx and not dry_run else "")
+    graph.append(f"{audio_label}{fade}loudnorm=I={loudness}:TP=-1.5:LRA=11,"
                  "aresample=48000[aout]")
     cmd += ["-filter_complex", ";".join(graph),
             "-map", video_label, "-map", "[aout]"]
