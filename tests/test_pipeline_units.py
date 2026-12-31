@@ -36,7 +36,7 @@ def test_caption_groups_and_ass(tmp_path):
     ass = write_ass(words, tmp_path / "captions.ass", hook="Watch this")
     text = ass.read_text()
     assert "WATCH THIS" in text
-    assert "SECRET" in text
+    assert "secret" in text  # lit-word preset is lowercase
 
 
 def test_highlight_finder_prefers_hook():
@@ -83,3 +83,17 @@ def test_llm_none_provider_fails_soft():
     assert llm.score_clips([{"index": 0, "start": 0, "end": 30,
                              "transcript": "test"}], provider="none") is None
     assert llm.transliterate_words(["हम"], provider="none") is None
+
+
+def test_caption_presets(tmp_path):
+    from shorts_pipeline.captions import Word, write_ass
+    from shorts_pipeline.presets import preset_names
+    assert {"lit-word", "marquee", "scribble", "night-card", "hype",
+            "billboard", "neon"} <= set(preset_names())
+    words = [Word("remember", 0, 0.4), Word("the", 0.4, 0.6), Word("first", 0.6, 1.0)]
+    ass = write_ass(words, tmp_path / "x.ass", style="lit-word")
+    text = ass.read_text()
+    assert "Poppins" in text and "remember" in text  # lowercase preset
+    ass = write_ass(words, tmp_path / "y.ass", style="marquee",
+                    highlight_override="#FF0000")
+    assert "Playfair Display" in ass.read_text()

@@ -32,19 +32,20 @@ def cut_and_mux(video: Path, vocals: Path, clip: Clip, out: Path, *,
     return out
 
 
-def _layout_filter(layout: str, focus_x: float, crop_offset_y: float = 0.0) -> str:
+def _layout_filter(layout: str, focus_x: float, crop_offset_y: float = 0.0,
+                   width: int = WIDTH, height: int = HEIGHT) -> str:
     if layout == "blur":
         return ("split[a][b];"
-                f"[a]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-                f"crop={WIDTH}:{HEIGHT},boxblur=42:5,eq=brightness=-0.07:saturation=0.85[bg];"
-                f"[b]scale={WIDTH}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+                f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},boxblur=42:5,eq=brightness=-0.07:saturation=0.85[bg];"
+                f"[b]scale={width}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
     if layout == "fit":
-        return (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
-                f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:black")
+        return (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black")
     focus = min(1.0, max(0.0, focus_x))
     y_frac = min(1.0, max(0.0, 0.5 + crop_offset_y))
-    return (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-            f"crop={WIDTH}:{HEIGHT}:(iw-{WIDTH})*{focus:.3f}:(ih-{HEIGHT})*{y_frac:.3f}")
+    return (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height}:(iw-{width})*{focus:.3f}:(ih-{height})*{y_frac:.3f}")
 
 
 def _make_sfx(out_dir: Path) -> tuple[Path, Path]:
@@ -68,14 +69,18 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
                     overlay: Path | None = None, loudness: float = -14.0,
                     crf: int = 16, dry_run: bool = False, fx: bool = False,
                     crop_offset_y: float = 0.0, subtitle_mask: bool = False,
-                    sfx_times: list[float] | None = None) -> Path:
+                    sfx_times: list[float] | None = None,
+                    width: int = WIDTH, height: int = HEIGHT,
+                    music: Path | None = None, music_volume: float = 0.12,
+                    logo: Path | None = None, speed: float = 1.0,
+                    transition: str = "punch") -> Path:
     """Final 9:16 render: layout + karaoke captions + loudness-normalised audio.
 
     fx adds a gentle punch-in zoom cycle, a progress bar, and whoosh/pop SFX
     mixed low under the dialogue before loudness normalisation.
     """
     out.parent.mkdir(parents=True, exist_ok=True)
-    vf = _layout_filter(layout, focus_x, crop_offset_y)
+    vf = _layout_filter(layout, focus_x, crop_offset_y, width, height)
     if subtitle_mask:
         vf += ",drawbox=x=0:y=ih*0.875:w=iw:h=ih*0.125:color=black@1.0:t=fill"
     duration = max(1.0, media_duration(source)) if not dry_run else 30.0
@@ -83,16 +88,27 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
         # Opening graphics: punch-in zoom that settles, colour grade,
         # vignette, white flash-in; closing effect: fade to black.
         zoom = "1+0.20*exp(-3.2*t)+0.08*(0.5-0.5*cos(2*PI*t/7))"
-        vf += (f",scale=w='{WIDTH}*({zoom})':h='{HEIGHT}*({zoom})':eval=frame"
-               f",crop={WIDTH}:{HEIGHT}"
+        vf += (f",scale=w='{width}*({zoom})':h='{height}*({zoom})':eval=frame"
+               f",crop={width}:{height}"
                ",eq=contrast=1.06:saturation=1.16:brightness=0.01"
                ",vignette=PI/5,unsharp=5:5:0.6:5:5:0.0"
-               ",fade=t=in:st=0:d=0.45:c=white"
-               f",fade=t=out:st={max(0.0, duration - 0.8):.2f}:d=0.8:c=black")
+               + (",fade=t=in:st=0:d=0.45:c=white" if transition == "punch"
+                  else ",fade=t=in:st=0:d=0.35:c=black" if transition == "fade"
+                  else ",rgbashift=rh=8:bh=-8:enable='lt(t,0.5)'"
+                       ",fade=t=in:st=0:d=0.3:c=white" if transition == "glitch"
+                  else ",boxblur=18:2:enable='lt(t,0.4)'"
+                       ",fade=t=in:st=0:d=0.3:c=white" if transition == "whip"
+                  else "")
+               + f",fade=t=out:st={max(0.0, duration - 0.8):.2f}:d=0.8:c=black")
+    if speed != 1.0:
+        vf += f",setpts=PTS/{speed}"
     vf += f",fps={fps},setsar=1"
     if ass is not None:
         # Run from the .ass folder so no path escaping is needed.
+        fonts_dir = Path(__file__).resolve().parent.parent / "fonts"
         vf += f",subtitles={ass.name}"
+        if fonts_dir.exists():
+            vf += f":fontsdir={fonts_dir}"
 
     cmd = ["ffmpeg", "-y", "-i", str(source)]
     inputs = 1
@@ -106,12 +122,22 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
         inputs += 1
     if fx and not dry_run:
         cmd += ["-f", "lavfi", "-i",
-                f"color=c=0x00E5FF@0.9:s={WIDTH}x14:d={duration:.2f}:r={fps}"]
+                f"color=c=0x00E5FF@0.9:s={width}x14:d={duration:.2f}:r={fps}"]
         graph.append(f"{video_label}[{inputs}:v]overlay="
-                     f"x='-{WIDTH}+{WIDTH}*t/{duration:.2f}':y=H-14[vbar]")
+                     f"x='-{width}+{width}*t/{duration:.2f}':y=H-14[vbar]")
         video_label = "[vbar]"
         inputs += 1
-    audio_graph = f"[0:a]aresample=48000[a0]"
+    if logo is not None and not dry_run:
+        cmd += ["-i", str(logo)]
+        graph.append(f"[{inputs}:v]scale=170:-1,format=rgba,"
+                     "colorchannelmixer=aa=0.92[logo]")
+        graph.append(f"{video_label}[logo]overlay=W-w-36:36[vlogo]")
+        video_label = "[vlogo]"
+        inputs += 1
+    audio_graph = f"[0:a]aresample=48000"
+    if speed != 1.0:
+        audio_graph += f",atempo={speed}"
+    audio_graph += "[a0]"
     audio_label = "[a0]"
     if fx and not dry_run:
         whoosh, pop = _make_sfx(out.parent / ".sfx")
@@ -133,6 +159,14 @@ def render_vertical(source: Path, ass: Path | None, out: Path, *,
                      + f"amix=inputs={len(labels)}:duration=first"
                        ":dropout_transition=0[a]")
         audio_label = "[a]"
+    if music is not None and not dry_run:
+        cmd += ["-stream_loop", "-1", "-i", str(music)]
+        graph.append(f"[{inputs}:a]aresample=48000,volume={music_volume},"
+                     f"atrim=0:{duration:.2f}[music]")
+        graph.append(f"{audio_label}[music]amix=inputs=2:duration=first"
+                     ":dropout_transition=0[amixed]")
+        audio_label = "[amixed]"
+        inputs += 1
     graph.append(audio_graph)
     fade = (f"afade=t=in:st=0:d=0.15,"
             f"afade=t=out:st={max(0.0, duration - 0.8):.2f}:d=0.8,"

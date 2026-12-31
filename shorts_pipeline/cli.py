@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from . import llm as llm_pass
+from .presets import preset_names
 from .captions import (Word, clip_words, remap_words, to_latin_words,
                        transliterate_word, words_from_whisperx,
                        words_from_youtube_json3, words_to_json, write_ass, write_srt)
@@ -54,8 +55,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--job-name", help="Output folder name (default: video title)")
     p.add_argument("--title", default="", help="Hook/title burned into the first seconds")
     p.add_argument("--layout", choices=["crop", "blur", "fit"], default="crop")
-    p.add_argument("--caption-style", choices=["karaoke", "clean", "bold-yellow"],
-                   default="karaoke")
+    p.add_argument("--preset", "--caption-style", dest="preset",
+                   choices=preset_names(), default="lit-word",
+                   help="Caption preset look (lit-word, marquee, scribble, "
+                        "night-card, hype, karaoke, billboard, neon, ...)")
+    p.add_argument("--caption-font", default="",
+                   help="Override preset font (Color/Font tab)")
+    p.add_argument("--caption-color", default="",
+                   help="Override caption colour, #RRGGBB")
+    p.add_argument("--highlight-color", default="",
+                   help="Override spoken-word colour, #RRGGBB")
+    p.add_argument("--words-per-caption", type=int, default=0,
+                   help="Override words shown at a time (Layout tab)")
+    p.add_argument("--caption-margin", type=int, default=0,
+                   help="Override caption distance from bottom, px")
+    p.add_argument("--aspect", choices=["9:16", "1:1", "16:9"], default="9:16")
+    p.add_argument("--music", type=Path, help="Background music file, looped low under dialogue")
+    p.add_argument("--music-volume", type=float, default=0.12)
+    p.add_argument("--logo", type=Path, help="Logo/watermark PNG, top-right")
+    p.add_argument("--speed", type=float, default=1.0, help="Clip speed, e.g. 1.1")
+    p.add_argument("--transition", choices=["punch", "whip", "glitch", "fade", "none"],
+                   default="punch", help="Opening scene transition (Effects tab)")
     p.add_argument("--no-captions", action="store_true")
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--loudness", type=float, default=-14.0, help="Target LUFS (Shorts: -14)")
@@ -329,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
             overlay = render_manim_overlay(Path(scene_path), scene_name,
                                            dirs["overlays"], dry_run=args.dry_run)
 
+        aspect_w, aspect_h = {"9:16": (1080, 1920), "1:1": (1080, 1080),
+                              "16:9": (1920, 1080)}[args.aspect]
         finals: list[Path] = []
         for index, clip in enumerate(clips, 1):
             label = f"clip{index:02d}-{slugify(clip.title or clip.hook or 'short')}"
@@ -396,17 +418,29 @@ def main(argv: list[str] | None = None) -> int:
             ass = None
             if clip_caption_words:
                 ass = write_ass(clip_caption_words, dirs["clips"] / f"{label}.ass",
-                                style=args.caption_style, hook=hook,
+                                style=args.preset, hook=hook,
                                 fx=args.fx == "on", outro_text=args.outro_text,
-                                duration=media_duration(tight))
+                                duration=media_duration(tight),
+                                font_override=args.caption_font,
+                                color_override=args.caption_color,
+                                highlight_override=args.highlight_color,
+                                words_per=args.words_per_caption,
+                                margin_v_override=args.caption_margin,
+                                width=aspect_w, height=aspect_h)
                 write_srt(clip_caption_words, dirs["clips"] / f"{label}.srt")
                 write_json(dirs["clips"] / f"{label}_words.json",
                            words_to_json(clip_caption_words))
             elif hook and not args.no_captions:
                 ass = write_ass([], dirs["clips"] / f"{label}.ass",
-                                style=args.caption_style, hook=hook,
+                                style=args.preset, hook=hook,
                                 fx=args.fx == "on", outro_text=args.outro_text,
-                                duration=media_duration(tight))
+                                duration=media_duration(tight),
+                                font_override=args.caption_font,
+                                color_override=args.caption_color,
+                                highlight_override=args.highlight_color,
+                                words_per=args.words_per_caption,
+                                margin_v_override=args.caption_margin,
+                                width=aspect_w, height=aspect_h)
 
             project = renderer_project(args, job, index, tight, clip_caption_words, hook)
             if args.renderer != "ffmpeg" and args.strict_renderer:
@@ -429,7 +463,12 @@ def main(argv: list[str] | None = None) -> int:
                                     dry_run=args.dry_run, fx=args.fx == "on",
                                     crop_offset_y=args.crop_offset_y,
                                     subtitle_mask=args.subtitle_mask == "on",
-                                    sfx_times=keyword_times)
+                                    sfx_times=keyword_times,
+                                    width=aspect_w, height=aspect_h,
+                                    music=args.music,
+                                    music_volume=args.music_volume,
+                                    logo=args.logo, speed=args.speed,
+                                    transition=args.transition)
             finals.append(final)
 
             # Stage 6 - OpenCut-ready bundle (clean intermediate + final + captions)
@@ -439,9 +478,19 @@ def main(argv: list[str] | None = None) -> int:
                 srt = dirs["clips"] / f"{label}.srt"
                 if srt.exists():
                     shutil.copy2(srt, dirs["opencut"] / srt.name)
+            virality = (round(min(100.0, (clip.score or 0) * 10), 1)
+                        if clip.score is not None and clip.score <= 10
+                        else round(min(100.0, (clip.score or 0) * 3.2), 1))
+            description = (f"{hook}\n\n{clip.reason}\n"
+                           "#shorts #viral #hinglish #clips")
+            if not args.dry_run:
+                (dirs["opencut"] / f"{label}_description.txt").write_text(
+                    description + "\n", encoding="utf-8")
             manifest["clips"].append({
                 "index": index, "start": clip.start, "end": clip.end,
                 "title": clip.title, "hook": hook, "score": clip.score,
+                "virality_score": virality, "preset": args.preset,
+                "aspect": args.aspect, "description": description,
                 "reason": clip.reason, "intermediate": str(tight),
                 "final": str(final), "caption_words": len(clip_caption_words),
             })

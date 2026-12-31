@@ -219,15 +219,49 @@ def to_latin_words(words: list[Word]) -> list[Word]:
             for w in words]
 
 
-def write_ass(words: list[Word], path: Path, *, style: str = "karaoke",
+def _hex_to_ass(value: str) -> str:
+    """#RRGGBB -> ASS &H00BBGGRR (already-ASS values pass through)."""
+    value = value.strip()
+    if value.startswith("&H"):
+        return value
+    value = value.lstrip("#")
+    if len(value) == 6:
+        r, g, b = value[0:2], value[2:4], value[4:6]
+        return f"&H00{b}{g}{r}".upper()
+    return value
+
+
+def write_ass(words: list[Word], path: Path, *, style: str = "lit-word",
               hook: str = "", width: int = 1080, height: int = 1920,
               fx: bool = False, outro_text: str = "",
-              duration: float = 0.0) -> Path:
-    """Animated word-by-word captions: one event per word, active word highlighted."""
-    font, size, primary, highlight, outline, margin_v = STYLES.get(style, STYLES["karaoke"])
+              duration: float = 0.0, font_override: str = "",
+              color_override: str = "", highlight_override: str = "",
+              words_per: int = 0, margin_v_override: int = 0) -> Path:
+    """Preset-driven animated captions: one event per spoken word.
+
+    style is a preset name from presets.PRESETS (lit-word, marquee,
+    scribble, night-card, hype, karaoke, billboard, neon, ...). The
+    overrides mirror the Color / Font / Layout tabs of clip editors.
+    """
+    from .presets import get_preset
+
+    (font, size, case, per_group, primary, highlight, outline, outline_w,
+     card, margin_v, entrance, active_scale, pill, italic) = get_preset(style)
+    if font_override:
+        font = font_override
+    if color_override:
+        primary = _hex_to_ass(color_override)
+    if highlight_override:
+        highlight = _hex_to_ass(highlight_override)
+    if words_per:
+        per_group = words_per
+    if margin_v_override:
+        margin_v = margin_v_override
     sample = hook + " " + " ".join(w.text for w in words[:20])
-    if re.search(r"[\u0900-\u097f]", sample):  # Devanagari needs a covering font
+    if re.search(r"[\u0900-\u097f]", sample):
         font, size = "Noto Sans Devanagari", min(size, 80)
+    border_style = 3 if card else 1
+    back = card or "&H90000000"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -237,8 +271,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{font},{size},{primary},{highlight},{outline},&H90000000,-1,0,0,0,100,100,0,0,1,10,3,2,70,70,{margin_v},1
-Style: Hook,{font},74,&H00FFFFFF,{highlight},{outline},&H90000000,-1,0,0,0,100,100,0,0,1,9,3,8,80,80,190,1
+Style: Caption,{font},{size},{primary},{highlight},{outline},{back},-1,{int(italic)},0,0,100,100,1,0,{border_style},{outline_w},3,2,70,70,{margin_v},1
+Style: Hook,{font},74,&H00FFFFFF,{highlight},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,9,3,8,80,80,190,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -262,23 +296,42 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             "{\\an5\\pos(540,960)\\fad(200,350)\\fscx55\\fscy55\\alpha&HFF&"
             "\\t(0,280,\\fscx118\\fscy118\\alpha&H00&)}"
             + _ass_escape(outro_text.strip().upper()))
-    for group in group_words(words):
+    def cased(text: str) -> str:
+        return text.upper() if case == "upper" else text.lower() if case == "lower" else text
+
+    for group in group_words(words, max_words=per_group,
+                             max_chars=18 if per_group == 1 else 34):
         group_start, group_end = group[0].start, group[-1].end
         for i, active in enumerate(group):
             start = active.start
             end = group[i + 1].start if i + 1 < len(group) else group_end + 0.08
             if end <= start:
                 end = start + 0.08
+            enter = ""
+            if i == 0 and entrance == "pop":
+                enter = "{\\fscx82\\fscy82\\t(0,140,\\fscx100\\fscy100)}"
+            elif i == 0 and entrance == "fade":
+                enter = "{\\fad(120,0)}"
+            elif i == 0 and entrance == "slide":
+                y = height - margin_v
+                enter = f"{{\\move(540,{y + 46},540,{y},0,160)\\fad(100,0)}}"
             parts = []
             for j, word in enumerate(group):
-                text = _ass_escape(word.text.upper())
-                if j == i:
-                    parts.append(f"{{\\c{highlight}\\fscx118\\fscy118}}{text}{{\\r}}")
+                text = _ass_escape(cased(word.text))
+                if j == i and pill:
+                    pill_colour = highlight if highlight != "&H00000000" else "&H0000E6FF"
+                    parts.append(
+                        f"{{\\c{highlight}\\bord16\\3c{pill_colour}"
+                        f"\\fscx{active_scale}\\fscy{active_scale}}}{text}{{\\r}}")
+                elif j == i:
+                    parts.append(
+                        f"{{\\c{highlight}\\fscx{active_scale}"
+                        f"\\fscy{active_scale}}}{text}{{\\r}}")
                 else:
                     parts.append(text)
             lines.append(
                 f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Caption,,0,0,0,,"
-                + " ".join(parts)
+                + enter + " ".join(parts)
             )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

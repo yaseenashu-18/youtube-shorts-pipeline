@@ -158,3 +158,25 @@ punch-in zoom that settles, colour grade + vignette + sharpen, pop-in hook
 banner, whoosh) and a **closing effect** (outro whoosh, pop-in end-card text
 via `--outro-text "Follow for more"`, fade to black with audio fade-out).
 Set `--outro-text ""` to disable the end card, or `--fx off` for a clean render.
+
+## Caption presets and editor controls
+
+34 one-tap caption presets (`--preset`), each a full look — font (bundled
+OFL Google Fonts in `fonts/`), case, colours, outline or card, words at a
+time, spoken-word marking (colour / pill / pop) and entrance:
+
+`lit-word` (lowercase, spoken word yellow), `marquee` (serif capitals, gold),
+`scribble` (marker), `night-card` (dark card, pink), `hype` (Anton capitals,
+yellow pill), `karaoke`, `crisp`, `read-along`, `marker`, `highlight`,
+`candy`, `bubble`, `boxed`, `typewriter`, `lesson`, `billboard` and `punch`
+(one huge word), `jelly`, `tabloid`, `breaking`, `dark-card`, `late-night`,
+`lyric-video`, `neon`, `afterglow`, `glow`, `pink-overload`, `handwritten`,
+`quiet`, `clean`, `minimal`, `thunder`, `level-up`, `bold-yellow`.
+
+Editor-style overrides on any preset: `--caption-font`, `--caption-color`,
+`--highlight-color` (#RRGGBB), `--words-per-caption`, `--caption-margin`
+(position). Output controls: `--aspect 9:16|1:1|16:9`, `--music file`
+(looped low under dialogue, `--music-volume`), `--logo file` (top-right
+watermark), `--speed 1.1`, `--transition punch|whip|glitch|fade|none`.
+Every clip also gets a `virality_score` (0-100) and a ready-to-post
+`description` in `manifest.json` plus a `_description.txt` in `opencut/`.
