@@ -66,3 +66,20 @@ def test_youtube_json3_and_remap():
     assert words[1].start == 1.4
     remapped = remap_words(words, [(0.9, 2.0), (2.9, 3.6)])
     assert abs(remapped[2].start - 1.2) < 0.01
+
+
+def test_hinglish_transliteration_latin_only():
+    from shorts_pipeline.captions import Word, to_latin_words, transliterate_word
+    assert transliterate_word("हम") == "hum"
+    assert transliterate_word("हैं") == "hain"
+    words = to_latin_words([Word("हम", 0, 0.3), Word("जा", 0.3, 0.6),
+                            Word("रहे", 0.6, 0.9), Word("Beast", 0.9, 1.2)])
+    assert [w.text for w in words] == ["hum", "jaa", "rahe", "Beast"]
+    assert words[2].start == 0.6  # timestamps preserved
+
+
+def test_llm_none_provider_fails_soft():
+    from shorts_pipeline import llm
+    assert llm.score_clips([{"index": 0, "start": 0, "end": 30,
+                             "transcript": "test"}], provider="none") is None
+    assert llm.transliterate_words(["हम"], provider="none") is None

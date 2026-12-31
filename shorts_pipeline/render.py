@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from .utils import Clip, run
+from .utils import Clip, media_duration, run
 
 LOG = logging.getLogger("shorts_pipeline")
 WIDTH, HEIGHT = 1080, 1920
@@ -32,7 +32,7 @@ def cut_and_mux(video: Path, vocals: Path, clip: Clip, out: Path, *,
     return out
 
 
-def _layout_filter(layout: str, focus_x: float) -> str:
+def _layout_filter(layout: str, focus_x: float, crop_offset_y: float = 0.0) -> str:
     if layout == "blur":
         return ("split[a][b];"
                 f"[a]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
@@ -42,34 +42,95 @@ def _layout_filter(layout: str, focus_x: float) -> str:
         return (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
                 f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:black")
     focus = min(1.0, max(0.0, focus_x))
+    y_frac = min(1.0, max(0.0, 0.5 + crop_offset_y))
     return (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
-            f"crop={WIDTH}:{HEIGHT}:(iw-{WIDTH})*{focus:.3f}:(ih-{HEIGHT})/2")
+            f"crop={WIDTH}:{HEIGHT}:(iw-{WIDTH})*{focus:.3f}:(ih-{HEIGHT})*{y_frac:.3f}")
+
+
+def _make_sfx(out_dir: Path) -> tuple[Path, Path]:
+    """Synthesised royalty-free whoosh + pop cues (no external assets)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    whoosh, pop = out_dir / "whoosh.wav", out_dir / "pop.wav"
+    if not whoosh.exists():
+        run(["ffmpeg", "-y", "-f", "lavfi",
+             "-i", "anoisesrc=d=0.55:c=pink:a=0.5",
+             "-af", "bandpass=f=900:w=1400,afade=t=in:d=0.18,afade=t=out:st=0.3:d=0.25",
+             "-ar", "48000", str(whoosh)])
+    if not pop.exists():
+        run(["ffmpeg", "-y", "-f", "lavfi",
+             "-i", "sine=frequency=740:d=0.09",
+             "-af", "afade=t=out:d=0.09", "-ar", "48000", str(pop)])
+    return whoosh, pop
 
 
 def render_vertical(source: Path, ass: Path | None, out: Path, *,
                     layout: str = "crop", focus_x: float = 0.5, fps: int = 30,
                     overlay: Path | None = None, loudness: float = -14.0,
-                    crf: int = 16, dry_run: bool = False) -> Path:
-    """Final 9:16 render: layout + karaoke captions + loudness-normalised audio."""
+                    crf: int = 16, dry_run: bool = False, fx: bool = False,
+                    crop_offset_y: float = 0.0, subtitle_mask: bool = False,
+                    sfx_times: list[float] | None = None) -> Path:
+    """Final 9:16 render: layout + karaoke captions + loudness-normalised audio.
+
+    fx adds a gentle punch-in zoom cycle, a progress bar, and whoosh/pop SFX
+    mixed low under the dialogue before loudness normalisation.
+    """
     out.parent.mkdir(parents=True, exist_ok=True)
-    vf = _layout_filter(layout, focus_x)
+    vf = _layout_filter(layout, focus_x, crop_offset_y)
+    if subtitle_mask:
+        vf += ",drawbox=x=0:y=ih*0.875:w=iw:h=ih*0.125:color=black@1.0:t=fill"
+    if fx:
+        duration = max(1.0, media_duration(source)) if not dry_run else 30.0
+        zoom = "1+0.08*(0.5-0.5*cos(2*PI*t/7))"
+        vf += (f",scale=w='{WIDTH}*({zoom})':h='{HEIGHT}*({zoom})':eval=frame"
+               f",crop={WIDTH}:{HEIGHT}")
     vf += f",fps={fps},setsar=1"
     if ass is not None:
         # Run from the .ass folder so no path escaping is needed.
         vf += f",subtitles={ass.name}"
 
     cmd = ["ffmpeg", "-y", "-i", str(source)]
+    inputs = 1
+    graph = [f"[0:v]{vf}[base]"]
+    video_label = "[base]"
     if overlay is not None:
         cmd += ["-i", str(overlay)]
-        filter_complex = (
-            f"[0:v]{vf}[base];"
-            f"[1:v]scale={WIDTH}:-1[ov];"
-            "[base][ov]overlay=(W-w)/2:H-h-520:format=auto[v]"
-        )
-        cmd += ["-filter_complex", filter_complex, "-map", "[v]", "-map", "0:a:0"]
-    else:
-        cmd += ["-vf", vf, "-map", "0:v:0", "-map", "0:a:0"]
-    cmd += ["-af", f"loudnorm=I={loudness}:TP=-1.5:LRA=11,aresample=48000",
+        graph.append(f"[{inputs}:v]scale={WIDTH}:-1[ov]")
+        graph.append("[base][ov]overlay=(W-w)/2:H-h-520:format=auto[v]")
+        video_label = "[v]"
+        inputs += 1
+    if fx and not dry_run:
+        duration = max(1.0, media_duration(source))
+        cmd += ["-f", "lavfi", "-i",
+                f"color=c=0x00E5FF@0.9:s={WIDTH}x14:d={duration:.2f}:r={fps}"]
+        graph.append(f"{video_label}[{inputs}:v]overlay="
+                     f"x='-{WIDTH}+{WIDTH}*t/{duration:.2f}':y=H-14[vbar]")
+        video_label = "[vbar]"
+        inputs += 1
+    audio_graph = f"[0:a]aresample=48000[a0]"
+    audio_label = "[a0]"
+    if fx and not dry_run:
+        whoosh, pop = _make_sfx(out.parent / ".sfx")
+        cmd += ["-i", str(whoosh), "-i", str(pop)]
+        pops = [t for t in (sfx_times or []) if 0.3 < t < 600][:6]
+        graph.append(f"[{inputs}:a]volume=0.22,adelay=60|60[sw]")
+        labels = ["[a0]", "[sw]"]
+        if pops:
+            graph.append(f"[{inputs + 1}:a]asplit={len(pops)}"
+                         + "".join(f"[p{i}]" for i in range(len(pops))))
+            for i, t in enumerate(pops):
+                ms = int(t * 1000)
+                graph.append(f"[p{i}]volume=0.16,adelay={ms}|{ms}[pop{i}]")
+                labels.append(f"[pop{i}]")
+        graph.append("".join(labels)
+                     + f"amix=inputs={len(labels)}:duration=first"
+                       ":dropout_transition=0[a]")
+        audio_label = "[a]"
+    graph.append(audio_graph)
+    graph.append(f"{audio_label}loudnorm=I={loudness}:TP=-1.5:LRA=11,"
+                 "aresample=48000[aout]")
+    cmd += ["-filter_complex", ";".join(graph),
+            "-map", video_label, "-map", "[aout]"]
+    cmd += [
             "-c:v", "libx264", "-profile:v", "high", "-crf", str(crf),
             "-preset", "medium", "-maxrate", "16M", "-bufsize", "32M",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",

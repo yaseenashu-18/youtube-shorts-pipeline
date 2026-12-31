@@ -283,8 +283,48 @@ def keep_ranges(video: Path, *, margin: float = 0.15,
 
 
 # ---------------------------------------------------------------- face focus
+def _mediapipe_face_centres(video: Path, samples: int) -> list[float]:
+    """Face centres via MediaPipe Face Detection, [] if unavailable."""
+    try:
+        import cv2  # type: ignore
+        import mediapipe as mp  # type: ignore
+    except Exception:
+        return []
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        return []
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    centres: list[float] = []
+    try:
+        with mp.solutions.face_detection.FaceDetection(
+                model_selection=1, min_detection_confidence=0.5) as detector:
+            for i in range(samples):
+                if total:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(total * (i + 0.5) / samples))
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                result = detector.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                if result.detections:
+                    boxes = [d.location_data.relative_bounding_box
+                             for d in result.detections]
+                    box = max(boxes, key=lambda b: b.width * b.height)
+                    centres.append(box.xmin + box.width / 2)
+    except Exception as exc:
+        LOG.info("MediaPipe face detection unavailable (%s).", exc)
+        centres = []
+    cap.release()
+    return centres
+
+
 def face_focus_x(video: Path, samples: int = 24) -> float:
-    """Median horizontal face centre (0..1) via OpenCV Haar, else 0.5."""
+    """Median horizontal face centre (0..1): MediaPipe, else OpenCV Haar, else 0.5."""
+    centres = _mediapipe_face_centres(video, samples)
+    if centres:
+        centres.sort()
+        LOG.info("MediaPipe face tracking: focus x=%.2f from %d samples.",
+                 centres[len(centres) // 2], len(centres))
+        return float(centres[len(centres) // 2])
     try:
         import cv2  # type: ignore
     except Exception:

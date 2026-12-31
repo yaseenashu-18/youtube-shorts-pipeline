@@ -9,7 +9,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .captions import (clip_words, remap_words, words_from_whisperx,
+from . import llm as llm_pass
+from .captions import (Word, clip_words, remap_words, to_latin_words,
+                       transliterate_word, words_from_whisperx,
                        words_from_youtube_json3, words_to_json, write_ass, write_srt)
 from .highlight import find_highlights
 from .render import concat_clips, cut_and_mux, render_manim_overlay, render_vertical
@@ -81,6 +83,25 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Cap ingest resolution height, e.g. 1440 (0 = highest available)")
     p.add_argument("--caption-languages", default="en-orig,hi-orig,en,hi",
                    help="YouTube auto-caption languages to try if whisperX is missing")
+    p.add_argument("--caption-script", choices=["hinglish", "english"],
+                   default="hinglish",
+                   help="Latin-script captions only: Hinglish transliteration "
+                        "(default) or English; Devanagari is never burned in")
+    p.add_argument("--fx", choices=["on", "off"], default="on",
+                   help="Motion polish: hook pop-in, punch-in zoom, progress "
+                        "bar, whoosh/pop SFX under dialogue")
+    p.add_argument("--crop-offset-y", type=float, default=0.0,
+                   help="Shift vertical crop up/down (-0.5..0.5); negative "
+                        "moves framing up, away from burned-in subtitles")
+    p.add_argument("--subtitle-mask", choices=["on", "off"], default="off",
+                   help="Black out the bottom strip where source burned-in "
+                        "subtitles sit")
+    p.add_argument("--llm", choices=["gemini", "ollama", "none"], default="none",
+                   help="LLM pass for clip scoring, hook titles and Hinglish "
+                        "transliteration (gemini: GEMINI_API_KEY env/.env/"
+                        "Colab Secrets; ollama: localhost:11434)")
+    p.add_argument("--gemini-model", default=llm_pass.DEFAULT_GEMINI_MODEL)
+    p.add_argument("--ollama-model", default=llm_pass.DEFAULT_OLLAMA_MODEL)
     p.add_argument("--resume", action="store_true",
                    help="Reuse existing intermediate clips from a previous run")
     p.add_argument("--dry-run", action="store_true", help="Print commands without running them")
@@ -99,6 +120,10 @@ def doctor() -> int:
         ("auto-editor", (tool_command(["auto-editor"], "auto_editor") or [None])[0]),
         ("PySceneDetect", "python module" if python_module_available("scenedetect") else None),
         ("OpenCV face crop", "python module" if python_module_available("cv2") else None),
+        ("MediaPipe face tracking",
+         "python module" if python_module_available("mediapipe") else None),
+        ("GEMINI_API_KEY for --llm gemini",
+         "set" if os.environ.get("GEMINI_API_KEY") else None),
         ("Manim", (tool_command(["manim"], "manim") or [None])[0]),
         ("Node.js (Remotion/HyperFrames)", which("node")),
         ("NVIDIA GPU", which("nvidia-smi")),
@@ -123,8 +148,38 @@ def load_clips(args: argparse.Namespace, words, duration: float) -> list[Clip]:
     if start is not None or end is not None:
         return [Clip(start or 0.0, end or duration, args.title, args.title)]
     if words:
-        found = find_highlights(words, count=args.auto_clips,
+        pool = args.auto_clips * 2 if args.llm != "none" else args.auto_clips
+        found = find_highlights(words, count=pool,
                                 min_seconds=args.min_clip, max_seconds=args.max_clip)
+        if found and args.llm != "none":
+            candidates = [{
+                "index": i, "start": c.start, "end": c.end,
+                "transcript": " ".join(w.text for w in words
+                                        if c.start <= w.start < c.end),
+            } for i, c in enumerate(found)]
+            scored = llm_pass.score_clips(
+                candidates, provider=args.llm, gemini_model=args.gemini_model,
+                ollama_model=args.ollama_model)
+            if scored:
+                by_index = {int(r["index"]): r for r in scored
+                            if str(r["index"]).isdigit()}
+                ranked = []
+                for i, clip in enumerate(found):
+                    r = by_index.get(i)
+                    if r:
+                        hook = " ".join(transliterate_word(w)
+                                        for w in str(r["hook"]).split())
+                        ranked.append(Clip(clip.start, clip.end, hook, hook,
+                                           float(r.get("score", 0)),
+                                           f"LLM: {r.get('reason', '')}"))
+                    else:
+                        ranked.append(clip)
+                ranked.sort(key=lambda c: c.score or 0, reverse=True)
+                found = ranked[:args.auto_clips]
+                LOG.info("LLM (%s) re-scored highlights and wrote hook titles.",
+                         args.llm)
+            else:
+                found = found[:args.auto_clips]
         if found:
             LOG.info("Auto-selected %d highlight clip(s)", len(found))
             return found
@@ -216,8 +271,13 @@ def main(argv: list[str] | None = None) -> int:
             "auto_editor": "skipped" if args.skip_auto_editor else
                            ("native" if tool_command(["auto-editor"], "auto_editor")
                             else "fallback: FFmpeg silence removal"),
-            "face_crop": "OpenCV native" if python_module_available("cv2") else "fallback: centre crop",
+            "face_crop": "MediaPipe native" if python_module_available("mediapipe")
+                         else ("OpenCV native" if python_module_available("cv2")
+                               else "fallback: centre crop"),
             "renderer": args.renderer,
+            "caption_script": args.caption_script,
+            "fx": args.fx,
+            "llm": args.llm,
         }
         if args.transcript_json:
             words = words_from_whisperx(read_json(args.transcript_json))
@@ -315,17 +375,33 @@ def main(argv: list[str] | None = None) -> int:
                         tight_wav, dirs["transcript"] / label, language=args.language)
                     clip_caption_words = words_from_whisperx(read_json(tight_json))
 
+            if clip_caption_words:
+                latin = None
+                if args.llm != "none":
+                    latin = llm_pass.transliterate_words(
+                        [w.text for w in clip_caption_words], provider=args.llm,
+                        gemini_model=args.gemini_model,
+                        ollama_model=args.ollama_model)
+                if latin:
+                    clip_caption_words = [
+                        Word(t, w.start, w.end, w.speaker, w.score)
+                        for t, w in zip(latin, clip_caption_words)]
+                else:
+                    clip_caption_words = to_latin_words(clip_caption_words)
             hook = args.title or clip.hook or clip.title
+            hook = " ".join(transliterate_word(w) for w in hook.split())
             ass = None
             if clip_caption_words:
                 ass = write_ass(clip_caption_words, dirs["clips"] / f"{label}.ass",
-                                style=args.caption_style, hook=hook)
+                                style=args.caption_style, hook=hook,
+                                fx=args.fx == "on")
                 write_srt(clip_caption_words, dirs["clips"] / f"{label}.srt")
                 write_json(dirs["clips"] / f"{label}_words.json",
                            words_to_json(clip_caption_words))
             elif hook and not args.no_captions:
                 ass = write_ass([], dirs["clips"] / f"{label}.ass",
-                                style=args.caption_style, hook=hook)
+                                style=args.caption_style, hook=hook,
+                                fx=args.fx == "on")
 
             project = renderer_project(args, job, index, tight, clip_caption_words, hook)
             if args.renderer != "ffmpeg" and args.strict_renderer:
@@ -339,10 +415,16 @@ def main(argv: list[str] | None = None) -> int:
                          "custom motion graphics.", args.renderer)
 
             focus = face_focus_x(tight) if args.layout == "crop" and not args.dry_run else 0.5
+            keyword_times = [w.start for w in clip_caption_words
+                             if any(ch.isdigit() for ch in w.text)
+                             or w.text.endswith("!")][:6]
             final = render_vertical(tight, ass, dirs["final"] / f"{label}.mp4",
                                     layout=args.layout, focus_x=focus, fps=args.fps,
                                     overlay=overlay, loudness=args.loudness,
-                                    dry_run=args.dry_run)
+                                    dry_run=args.dry_run, fx=args.fx == "on",
+                                    crop_offset_y=args.crop_offset_y,
+                                    subtitle_mask=args.subtitle_mask == "on",
+                                    sfx_times=keyword_times)
             finals.append(final)
 
             # Stage 6 - OpenCut-ready bundle (clean intermediate + final + captions)

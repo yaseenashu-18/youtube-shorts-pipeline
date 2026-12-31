@@ -123,3 +123,32 @@ tests/                       unit tests (python -m pytest tests -q)
   look better with `--layout blur` than a hard centre crop.
 - Check the first render of any new source type before batching: caption
   timing, crop position and vocal enhancement artefacts are source-dependent.
+
+## Hinglish captions, FX, LLM hooks, Colab T4
+
+Captions are **Latin script only** by default. Hindi speech is transliterated
+to readable Hinglish (`Hum Beast Games ke set pe aa gaye`) with word timestamps
+preserved — never Devanagari:
+
+```bash
+python pipeline.py --url "..." --auto-clips 3 \
+  --caption-script hinglish \   # or english
+  --fx on \                     # hook pop-in, punch-in zoom, progress bar, whoosh/pop SFX
+  --llm gemini \                # or ollama (--ollama-model gemma4) or none
+  --subtitle-mask on --crop-offset-y -0.25   # hide source burned-in subtitles
+```
+
+- `--llm gemini` reads `GEMINI_API_KEY` from the environment, a local `.env`
+  (see `.env.example`, never commit it), or Colab Secrets. `--llm ollama`
+  calls a local Ollama at `http://localhost:11434`. The LLM re-scores a
+  candidate pool for Hinglish viral Shorts (hook, payoff, pacing,
+  humor/emotion, standalone context), writes punchy Latin-script hook titles,
+  and transliterates captions naturally. Any LLM failure falls back to the
+  heuristic scorer + local transliteration — a render never breaks on a key.
+- Face framing uses MediaPipe face tracking when installed
+  (`requirements-gpu.txt`), then OpenCV Haar, then centre crop.
+- **Free T4 GPU:** open `colab_runner.ipynb` in Google Colab, set the runtime
+  to T4 GPU, add `GEMINI_API_KEY` in Colab Secrets, paste a URL, run all —
+  it clones this repo, runs `./setup.sh --gpu` (Demucs, resemble-enhance,
+  whisperX large-v3, Manim), renders, and downloads a zip of `opencut/`
+  (MP4s + SRTs) with `manifest.json`.

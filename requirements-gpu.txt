@@ -10,3 +10,4 @@ whisperx>=3.3.0
 faster-whisper>=1.0.3
 # Optional motion-graphics overlays:
 manim>=0.18
+mediapipe>=0.10

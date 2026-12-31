@@ -184,8 +184,44 @@ STYLES = {
 }
 
 
+_HINGLISH_FIXES = {
+    "ham": "hum", "hama": "hum", "haiM": "hain", "hain": "hain", "nahi": "nahi",
+    "kya": "kya", "bahut": "bahut", "dhup": "dhoop", "dekh": "dekh",
+    "shandar": "shandaar", "shaanadaar": "shandaar", "bhai": "bhai",
+    "bhaai": "bhai", "kyaa": "kya", "mazaa": "maza", "nahin": "nahi", "a": "aa", "aa": "aa",
+}
+
+
+def transliterate_word(text: str) -> str:
+    """One Devanagari word -> natural Hinglish (Latin only), local fallback."""
+    if not re.search(r"[\u0900-\u097f]", text):
+        return text
+    try:
+        from indic_transliteration import sanscript
+        from indic_transliteration.sanscript import transliterate
+        raw = transliterate(text, sanscript.DEVANAGARI, sanscript.ITRANS)
+    except Exception:
+        return re.sub(r"[\u0900-\u097f]+", "", text).strip() or text
+    out = (raw.replace("A", "aa").replace("I", "i").replace("U", "u")
+           .replace("M", "n").replace("T", "t").replace("D", "d")
+           .replace("N", "n").replace("R^i", "ri").replace("~", "")
+           .replace(".n", "n").replace("Ch", "chh").replace("ch", "ch"))
+    out = out.lower()
+    out = re.sub(r"[^a-z0-9'\-]", "", out)
+    if len(out) > 3 and out.endswith("a") and not out.endswith("aa"):
+        out = out[:-1]  # schwa deletion: hama->ham, bahuta->bahut
+    return _HINGLISH_FIXES.get(out, out)
+
+
+def to_latin_words(words: list[Word]) -> list[Word]:
+    """Caption words in Latin script only; timestamps/speakers preserved."""
+    return [Word(transliterate_word(w.text), w.start, w.end, w.speaker, w.score)
+            for w in words]
+
+
 def write_ass(words: list[Word], path: Path, *, style: str = "karaoke",
-              hook: str = "", width: int = 1080, height: int = 1920) -> Path:
+              hook: str = "", width: int = 1080, height: int = 1920,
+              fx: bool = False) -> Path:
     """Animated word-by-word captions: one event per word, active word highlighted."""
     font, size, primary, highlight, outline, margin_v = STYLES.get(style, STYLES["karaoke"])
     sample = hook + " " + " ".join(w.text for w in words[:20])
@@ -209,9 +245,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = [header]
     if hook.strip():
         hook_end = min(3.2, max(1.6, words[0].start + 2.6)) if words else 3.0
+        hook_text = hook.strip().upper()
+        hook_fs = 52 if len(hook_text) > 34 else 62 if len(hook_text) > 26 else 74
         lines.append(
             f"Dialogue: 1,{_ass_time(0)},{_ass_time(hook_end)},Hook,,0,0,0,,"
-            f"{{\\fad(120,180)\\fscx112\\fscy112}}{_ass_escape(hook.strip().upper())}"
+            + (f"{{\\fad(80,180)\\fscx55\\fscy55\\alpha&HFF&"
+             f"\\t(0,240,\\fscx112\\fscy112\\alpha&H00&)}}"
+             if fx else "{\\fad(120,180)\\fscx112\\fscy112}")
+            + f"{{\\fs{hook_fs}}}" + _ass_escape(hook_text)
         )
     for group in group_words(words):
         group_start, group_end = group[0].start, group[-1].end
